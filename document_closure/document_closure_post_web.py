@@ -660,7 +660,9 @@ def _read_board_name(driver, default="圖書館公告"):
 
 
 def _submit_announcement(driver, title, body, attachments=None,
-                         sync_categories=None, publish_unit=None):
+                         sync_categories=None, publish_unit=None,
+                         pin=True, expire_date=None, dry_run=False,
+                         strict_categories=False):
     """到 圖書館(/nss/s/main/p/library) 圖書館公告模組(先進「模組」編輯模式)點「新增公告」,
     填標題+內容+發布者、選發布單位、勾置頂、上傳附件、選同步分類,點「發布」。
 
@@ -670,6 +672,11 @@ def _submit_announcement(driver, title, body, attachments=None,
                          ['課外活動','硏習資訊']);對不到的略過、能選的照選。
         publish_unit     「發布單位」下拉要選的單位(env.env sssh_publish_unit);
                          找不到該選項 → STOP 回 False(不發、不寫標記)。
+        pin              是否勾「置頂」(預設 True,結案存查流程沿用)。
+        expire_date      「下架日期」YYYY-MM-DD;None 則沿用表單預設(發布日 +1 個月)。
+        strict_categories True 時,指定的同步分類有任何一個沒選到就 STOP、不發布(手動 CLI 用;
+                         結案存查流程維持預設 False:略過對不到的、能選的照選)。
+        dry_run          True 時填完表單、讀回欄位值就停,**不按發布**(回 {'dry_run': {...}})。
     完成(成功或失敗)都會關掉校網分頁、切回 edoc。
     成功 → 回 {'selected_cats': [...], 'board_name': '...'};失敗 → False。
     """
@@ -738,14 +745,34 @@ def _submit_announcement(driver, title, body, attachments=None,
                              "確認 env.env 的 sssh_publish_unit 與站上選項文字一致")
                 return False
 
-        # 勾「置頂」(使用者要求):勾後「置頂結束日期/時間」會自動帶預設值(+5天),不需另填。
-        pinned = driver.execute_script("""
-            const c = document.querySelector('[id^="ct-top-"]');
-            if (c && !c.checked) { c.click(); return true; }
-            return c ? c.checked : false;
-        """)
+        # 勾「置頂」(結案存查流程預設要置頂):勾後「置頂結束日期/時間」會自動帶預設值(+5天),不需另填。
+        pinned = False
+        if pin:
+            pinned = driver.execute_script("""
+                const c = document.querySelector('[id^="ct-top-"]');
+                if (c && !c.checked) { c.click(); return true; }
+                return c ? c.checked : false;
+            """)
         print(f"[post_web] 置頂={pinned}")
         time.sleep(0.5)
+
+        # 下架日期:None 沿用表單預設(+1 個月);有值就改寫,並確認「不下架」沒被勾。
+        if expire_date:
+            ok = driver.execute_script("""
+                const un = document.querySelector('[id^="ct-unlimited-"]');
+                if (un && un.checked) un.click();
+                const d = document.querySelector('[id^="ct-sdate-"]');
+                if (!d) return false;
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+                setter.call(d, arguments[0]);
+                d.dispatchEvent(new Event('input', {bubbles: true}));
+                d.dispatchEvent(new Event('change', {bubbles: true}));
+                return d.value === arguments[0];
+            """, expire_date)
+            if not ok:
+                _stop_banner(f"下架日期寫入失敗(想設 {expire_date})")
+                return False
+            print(f"[post_web] 下架日期={expire_date}")
 
         # 附件:點「附件」→「新增檔案」,把 *ATTCH* 檔 send_keys 給 file input(multiple)。
         if attachments:
@@ -813,8 +840,21 @@ def _submit_announcement(driver, title, body, attachments=None,
                 print(f"[post_web] [WARN] 同步分類找不到對應「{cat}」的選項,略過")
             time.sleep(0.5)
 
+        missing = [c for c in (sync_categories or []) if c not in selected_cats]
+        if strict_categories and missing:
+            _stop_banner(f"同步分類沒選到:{missing}(strict 模式不發布)")
+            return False
+
         # 「公告於」板名:發佈前從頁面實抓(模組標題,如「圖書館公告」),寫進已公告標記。
         board_name = _read_board_name(driver)
+
+        if dry_run:
+            readback = driver.execute_script("""
+                const g = p => { const e = document.querySelector('[id^="'+p+'"]'); return e ? (e.type==='checkbox' ? e.checked : e.value) : null; };
+                return {title: g('ct-title-'), person: g('ct-person-'), pin: g('ct-top-'),
+                        unlimited: g('ct-unlimited-'), expire: g('ct-sdate-')};""")
+            print(f"[post_web] [DRY-RUN] 表單讀回:{readback};未按發布")
+            return {"selected_cats": selected_cats, "board_name": board_name, "dry_run": readback}
 
         print("!" * 60)
         print(f"[post_web][發佈] 即將對真實校網發佈公告:{title}")

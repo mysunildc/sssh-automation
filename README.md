@@ -266,6 +266,21 @@ py pending_doc_handler.py    # 同 document_system 路徑,只是訊號燈擺在�
 > standalone 跑:`python document_closure\document_closure.py`,前提是 Chrome 已停在
 > edoc 公文系統頁(session 過期會中止並提示去 `python main.py 3` 重登)
 
+### 手動發佈校網公告（不走公文流程）
+
+自己指定標題與內文，發到校網「圖書館公告」並同步「最新消息」。
+
+```
+python scripts\post_announcement.py --title "標題" --body-file 內文.txt
+python scripts\post_announcement.py --title "標題" --body "第一段
+第二段" --category 重要消息 --category 處室公告
+```
+
+- 預設：同步「最新消息-重要消息」、置頂、效期 1 個月（`--expire-months N` 調整）、發布單位／發布者取 `env.env`。
+- `--no-pin` 不置頂；**`--dry-run` 只填表單並讀回欄位、不按發布**，用來先確認。內文每行一段。
+- 會先關掉 Selenium 專用 Chrome 再自己開一個；登入沿用既有的校網帳密流程。
+- 發布後工具不會再回頭驗證，請到校網首頁確認已上架（2026-11-04 首次使用時是用首頁與圖書館公告列表比對標題）。
+
 ## 故障排除
 
 | 症狀 | 解法 |
