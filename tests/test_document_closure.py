@@ -522,3 +522,44 @@ def test_verify_archive_fails_when_form_shown_even_if_sidebar_dropped(monkeypatc
 
     assert dc._verify_archive_success_by_listing(d, "MWAA1156009952", timeout=1,
                                                  count_before=2) is False
+
+
+# ── 結案目錄缺總結時就地補產(2026-11-30 實機:MWAA1156012263 沒走過承辦中流程,
+#    承辦中目錄不存在 → 沒有 *總結.*.md → 讀不到存查分類,待結案迴圈第 1 輪就中止) ──
+
+def test_ensure_summary_runs_summarize_when_missing(tmp_path, monkeypatch):
+    """結案目錄無 *總結.*.md → 就地呼叫 summarize_extracted 補產。"""
+    d = tmp_path / "MWAA1156012263"
+    d.mkdir()
+    (d / "29978286_1153119799.pdf").write_text("x", encoding="utf-8")
+    calls = []
+
+    def fake_summarize(path):
+        calls.append(path)
+        (d / "29978286_1153119799總結.m.md").write_text("#存查分類:x 01020304", encoding="utf-8")
+        return True
+
+    import summarize_doc
+    monkeypatch.setattr(summarize_doc, "summarize_extracted", fake_summarize)
+    assert dc._ensure_summary_in_closure_dir(str(d)) is True
+    assert calls == [str(d)]
+
+
+def test_ensure_summary_skips_when_present(tmp_path, monkeypatch):
+    """已有 *總結.*.md(從承辦中目錄複製來的)→ 不重跑 LLM。"""
+    d = tmp_path / "MWAA_z"
+    d.mkdir()
+    (d / "a總結.m.md").write_text("#存查分類:x 01020304", encoding="utf-8")
+    import summarize_doc
+    monkeypatch.setattr(summarize_doc, "summarize_extracted",
+                        lambda p: (_ for _ in ()).throw(AssertionError("不該呼叫")))
+    assert dc._ensure_summary_in_closure_dir(str(d)) is True
+
+
+def test_ensure_summary_reports_failure(tmp_path, monkeypatch):
+    """補產後仍無總結(LLM 全掛)→ 回 False,不 raise。"""
+    d = tmp_path / "MWAA_w"
+    d.mkdir()
+    import summarize_doc
+    monkeypatch.setattr(summarize_doc, "summarize_extracted", lambda p: False)
+    assert dc._ensure_summary_in_closure_dir(str(d)) is False

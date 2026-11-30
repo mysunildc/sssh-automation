@@ -93,6 +93,30 @@ def _copy_meta_files_from_pending(closure_dir):
     return count
 
 
+def _ensure_summary_in_closure_dir(closure_dir):
+    """確保結案目錄有 *總結.*.md(存查分類檔號的來源);沒有就在結案目錄就地跑
+    summarize_doc 補產。回 True = 目錄內已有總結。
+
+    情境:公文沒走過本程式的承辦中流程(人工處理、程式上線前的舊公文、承辦中目錄
+    已被清掉),複製不到 meta 檔 → 2026-11-30 MWAA1156012263 因此讀不到分類、
+    待結案迴圈第 1 輪就中止。summarize_doc 遇已存在的總結+內容會自行略過 LLM。
+    """
+    pattern = os.path.join(closure_dir, "*總結.*.md")
+    if glob.glob(pattern):
+        return True
+    print(f"      結案目錄無 *總結.*.md,就地跑 summarize_doc 補產:{closure_dir}")
+    try:
+        import summarize_doc
+        summarize_doc.summarize_extracted(closure_dir)
+    except Exception as e:
+        print(f"      [WARN] summarize_doc 補產失敗:{type(e).__name__}: {e}")
+    if glob.glob(pattern):
+        print("      OK:已補產總結")
+        return True
+    print("      [ERROR] 補產後仍無 *總結.*.md")
+    return False
+
+
 # JS 用「公文文號」表頭 column-index 精確定位含 doc_no 的列,並回傳該列的
 # checkbox web element。先前 XPath 版 (`//tr[.//td[contains(...)]]`) 實測抓到
 # 錯的列(可能列文字含其他 doc 號的字串、或 td 內有 nested element 影響 contains
@@ -1864,6 +1888,8 @@ def _process_one_pending_closure_doc(driver):
             _delete_pending_archive(extract_dir)
         else:
             print("[document_closure] 未複製到任何 meta 檔,保留承辦中目錄供檢查(不刪除)。")
+        # 沒走過承辦中流程的公文沒有總結 → 就地補產,否則後面讀不到存查分類
+        _ensure_summary_in_closure_dir(extract_dir)
     else:
         print("[document_closure] ✓ 結案存查下載完成 (非 zip，原檔保留)")
 
