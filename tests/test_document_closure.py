@@ -597,3 +597,161 @@ def test_notice_missing_pending_summary_mentions_doc_no(monkeypatch):
     dc._notify_missing_pending_summary("MWAA1156012263")
     title, msg = got[0]
     assert "MWAA1156012263" in msg and "自行處理" in msg
+
+
+# ── 結案失敗:跳窗 + 跳過繼續下一筆(2026-11-30 使用者要求) ──────────────────
+
+class _FakeSwitch:
+    def __init__(self):
+        self.windows = []
+
+    @property
+    def alert(self):
+        raise RuntimeError("no alert")
+
+    def window(self, h):
+        self.windows.append(h)
+
+    def default_content(self):
+        pass
+
+
+class _FakeDriver:
+    current_window_handle = "MAIN"
+
+    def __init__(self):
+        self.switch_to = _FakeSwitch()
+
+
+def _run_loop(monkeypatch, pending, outcomes, raise_for=()):
+    """pending:待結案清單(list,依序);outcomes:{doc_no: True/False}。
+    模擬 _process_one:挑第一筆不在 skip 的;成功就從清單移除。"""
+    import document_system
+    import pending_doc_handler
+    monkeypatch.setattr(pending_doc_handler, "_sweep_empty_pending_dirs", lambda: 0)
+    monkeypatch.setattr(document_system, "_get_sidebar_paren_count",
+                        lambda d, label, **k: len(pending))
+    popups, skips = [], []
+    monkeypatch.setattr(dc, "_popup_notice", lambda t, m: popups.append((t, m)) or True)
+
+    def fake_one(driver, skip_doc_nos=frozenset(), state=None):
+        skips.append(set(skip_doc_nos))
+        left = [d for d in pending if d not in skip_doc_nos]
+        if not left:
+            state["exhausted"] = True
+            return False
+        doc = left[0]
+        state["doc_no"] = doc
+        if doc in raise_for:
+            raise RuntimeError("boom")
+        if outcomes.get(doc, True):
+            pending.remove(doc)
+            return True
+        return False
+
+    monkeypatch.setattr(dc, "_process_one_pending_closure_doc", fake_one)
+    ok = dc.process_document_closure(_FakeDriver())
+    return ok, popups, skips
+
+
+def test_loop_skips_failed_doc_and_continues(monkeypatch):
+    pending = ["MWA1", "MWA2", "MWA3"]
+    ok, popups, skips = _run_loop(monkeypatch, pending, {"MWA1": False})
+    assert pending == ["MWA1"]          # 2、3 都做完,只剩失敗那筆
+    assert ok is False                   # 有失敗 → 整體回 False
+    assert len(popups) == 1 and "MWA1" in popups[0][1] and "跳過" in popups[0][1]
+    assert skips[1] == {"MWA1"}          # 第 2 輪起跳過失敗的那筆
+
+
+def test_loop_all_success_no_popup(monkeypatch):
+    pending = ["MWA1", "MWA2"]
+    ok, popups, _ = _run_loop(monkeypatch, pending, {})
+    assert ok is True and pending == [] and popups == []
+
+
+def test_loop_exception_counts_as_failure_and_continues(monkeypatch):
+    pending = ["MWA1", "MWA2"]
+    ok, popups, _ = _run_loop(monkeypatch, pending, {}, raise_for=("MWA1",))
+    assert pending == ["MWA1"] and ok is False and len(popups) == 1
+
+
+def test_loop_stops_when_failure_before_picking_doc(monkeypatch):
+    import document_system
+    import pending_doc_handler
+    monkeypatch.setattr(pending_doc_handler, "_sweep_empty_pending_dirs", lambda: 0)
+    monkeypatch.setattr(document_system, "_get_sidebar_paren_count", lambda d, l, **k: 2)
+    popups, calls = [], []
+    monkeypatch.setattr(dc, "_popup_notice", lambda t, m: popups.append(m) or True)
+    monkeypatch.setattr(dc, "_process_one_pending_closure_doc",
+                        lambda d, skip_doc_nos=frozenset(), state=None: calls.append(1) or False)
+    assert dc.process_document_closure(_FakeDriver()) is False
+    assert len(calls) == 1 and len(popups) == 1 and "停止" in popups[0]
+
+
+class _FakeWinSwitch(_FakeSwitch):
+    def __init__(self, drv):
+        super().__init__()
+        self.drv = drv
+
+    def window(self, h):
+        self.drv.cur = h
+
+
+class _FakeWinDriver:
+    current_window_handle = "MAIN"
+
+    def __init__(self, urls):
+        self.urls = urls  # handle -> url
+        self.cur = "MAIN"
+        self.switch_to = _FakeWinSwitch(self)
+
+    @property
+    def window_handles(self):
+        return list(self.urls)
+
+    @property
+    def current_url(self):
+        return self.urls[self.cur]
+
+
+def _run_after_confirm_fail(monkeypatch, urls):
+    import document_system
+    import pending_doc_handler
+    pending = ["MWA1", "MWA2"]
+    monkeypatch.setattr(pending_doc_handler, "_sweep_empty_pending_dirs", lambda: 0)
+    monkeypatch.setattr(document_system, "_get_sidebar_paren_count",
+                        lambda d, label, **k: len(pending))
+    popups = []
+    monkeypatch.setattr(dc, "_popup_notice", lambda t, m: popups.append(m) or True)
+
+    def fake_one(driver, skip_doc_nos=frozenset(), state=None):
+        left = [d for d in pending if d not in skip_doc_nos]
+        if not left:
+            state["exhausted"] = True
+            return False
+        state["doc_no"] = left[0]
+        if left[0] == "MWA1":
+            state["after_confirm"] = True
+            return False
+        pending.remove(left[0])
+        return True
+
+    monkeypatch.setattr(dc, "_process_one_pending_closure_doc", fake_one)
+    drv = _FakeWinDriver(urls)
+    return dc.process_document_closure(drv), pending, popups, drv
+
+
+def test_after_confirm_failure_with_pincode_open_stops(monkeypatch):
+    """按過確定存檔、pinCode 視窗還開著 → 停下(不關它、不跳下一筆),跳窗說明。"""
+    ok, pending, popups, drv = _run_after_confirm_fail(monkeypatch, {
+        "MAIN": "https://edoc.gov.taipei/tcqb/home/default.jsp",
+        "PIN": "http://localhost:16888/doPostMsg"})
+    assert ok is False and pending == ["MWA1", "MWA2"]
+    assert len(popups) == 1 and "pinCode" in popups[0]
+    assert drv.cur == "MAIN"
+
+
+def test_after_confirm_failure_without_pincode_continues(monkeypatch):
+    ok, pending, popups, _ = _run_after_confirm_fail(monkeypatch, {
+        "MAIN": "https://edoc.gov.taipei/tcqb/home/default.jsp"})
+    assert pending == ["MWA1"] and len(popups) == 1 and "跳過" in popups[0]

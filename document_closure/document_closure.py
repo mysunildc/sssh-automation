@@ -1762,8 +1762,11 @@ def process_document_closure(driver, max_iterations=30):
     每輪先讀 sidebar「待結案(N)」:
     - N = 0:全部處理完畢,return True(畫面停在待結案清單)
     - N < 0:無法判讀(可能 driver 在錯的頁面),return False
-    - N > 0:呼叫 _process_one_pending_closure_doc 處理第一筆;成功則繼續下一輪,
-            失敗則 return False(剩餘交給使用者手動)
+    - N > 0:呼叫 _process_one_pending_closure_doc 處理第一筆沒試過的公文;
+            成功則繼續下一輪;**某筆失敗 → 跳窗通知、記下文號、下一輪跳過它繼續**
+            (2026-11-30 使用者要求)。清單只剩本次試過的公文 → 結束。
+            還沒選到公文就失敗(頁面/清單讀不到)→ 無從跳過,跳窗並停止。
+    回 True = 全部成功;有任何一筆失敗回 False。
 
     max_iterations(預設 30)是 runaway 保險:若 count 因某種理由沒下降,
     達到上限就強制停止,避免無限迴圈。
@@ -1781,26 +1784,192 @@ def process_document_closure(driver, max_iterations=30):
     except Exception as e:
         print(f"[document_closure] 殘留目錄清理略過：{type(e).__name__}: {e}")
 
+    try:
+        main_handle = driver.current_window_handle
+    except Exception:
+        main_handle = None
+    attempted = set()  # 本次執行已試過(失敗或略過)的文號,下一輪不再挑
+    failed = []
+
     for i in range(1, max_iterations + 1):
         count = _get_sidebar_paren_count(driver, "待結案")
         if count == 0:
             print(f"\n[document_closure] ✓ 待結案 = 0,全部處理完畢(共跑了 {i - 1} 輪)")
-            return True
+            return not failed
         if count < 0:
             print("\n[document_closure] [ERROR] 無法判讀待結案數,中止迴圈")
             return False
         print(f"\n[document_closure] ═══ 第 {i} 輪(待結案剩 {count} 筆)═══")
-        ok = _process_one_pending_closure_doc(driver)
-        if not ok:
-            print(f"\n[document_closure] 第 {i} 輪失敗,中止迴圈(剩 {count} 筆未處理,"
-                  "請手動處理或重跑)")
+        state = {}
+        try:
+            ok = _process_one_pending_closure_doc(
+                driver, skip_doc_nos=frozenset(attempted), state=state)
+        except Exception as e:
+            print(f"[document_closure] [ERROR] 第 {i} 輪例外:{type(e).__name__}: {e}")
+            ok = False
+        if state.get("exhausted"):
+            print(f"\n[document_closure] 待結案剩下的 {count} 筆都是本次已試過的 "
+                  f"{sorted(attempted)},結束迴圈。")
+            return not failed
+        doc_no = state.get("doc_no")
+        if doc_no:
+            attempted.add(doc_no)  # 成功的會離開清單;失敗/略過的留著,下一輪跳過
+        if ok:
+            continue
+        if not doc_no:
+            # 還沒選到公文就失敗(讀不到頁面/frame/清單)→ 沒有可跳過的對象,停
+            print(f"\n[document_closure] 第 {i} 輪在選公文前就失敗,中止迴圈(剩 {count} 筆)")
+            _notify_closure_failure(None, stopped=True)
             return False
+        failed.append(doc_no)
+        if state.get("after_confirm") and _pincode_window_open(driver, main_handle):
+            # 已按「確定存檔」、pinCode 視窗還開著(使用者可能正在手動輸入 PIN)。
+            # 繼續下一輪會關掉它、中斷簽章 → 停下讓使用者完成。
+            print(f"\n[document_closure] 公文 {doc_no} 存查簽章未完成且 pinCode 視窗仍開著"
+                  " → 跳窗通知並停止,不跳下一筆(避免中斷手動 PIN)")
+            _notify_closure_failure(doc_no, pin_pending=True)
+            return False
+        print(f"\n[document_closure] 第 {i} 輪公文 {doc_no} 結案失敗 → 跳窗通知、跳過,繼續下一筆")
+        _notify_closure_failure(doc_no)
+        _recover_to_main_window(driver, main_handle)
     print(f"\n[document_closure] [WARN] 達到 max_iterations={max_iterations},強制停止")
     return False
 
 
-def _process_one_pending_closure_doc(driver):
+def _pincode_window_open(driver, main_handle):
+    """是否還有 KdApp pinCode 視窗(localhost:16888)開著。讀不到就保守當作開著。
+    focus 最後切回主分頁。"""
+    try:
+        handles = list(driver.window_handles)
+    except Exception:
+        return True
+    found = False
+    for h in handles:
+        if h == main_handle:
+            continue
+        try:
+            driver.switch_to.window(h)
+            if "localhost:16888" in (driver.current_url or ""):
+                found = True
+                break
+        except Exception:
+            continue
+    try:
+        if main_handle:
+            driver.switch_to.window(main_handle)
+    except Exception:
+        pass
+    return found
+
+
+def _notify_closure_failure(doc_no, stopped=False, pin_pending=False):
+    """結案失敗跳提示視窗(2026-11-30 使用者要求:失敗要跳窗,並跳過繼續下一筆)。"""
+    if pin_pending:
+        msg = (f"待結案公文 {doc_no} 已按「確定存檔」,但簽章未完成,pinCode 視窗仍開著。\n\n"
+               "為避免中斷簽章,程式已停止,不繼續下一筆。\n"
+               "請在 pinCode 視窗手動完成(或取消),再重跑程式處理其餘待結案。")
+    elif stopped:
+        msg = ("結案存查在選取公文前就失敗(讀不到待結案清單或頁面異常),\n"
+               "無法跳過,已停止處理其餘待結案。\n\n請看 run.log 的 ERROR 訊息。")
+    else:
+        msg = (f"待結案公文 {doc_no} 結案存查失敗,公文仍留在待結案。\n\n"
+               "程式已跳過這筆,繼續處理下一筆。\n"
+               f"請手動處理;失敗原因請在 run.log 搜尋 {doc_no}。")
+    _popup_notice("結案存查失敗", msg)
+
+
+def _recover_to_main_window(driver, main_handle):
+    """失敗後把 driver 拉回乾淨狀態,讓下一輪能從 sidebar 重新開始:
+    關掉可能殘留的 alert、切回主分頁 + default_content。其餘殘留分頁
+    (閱覽器/pinCode/附件歸檔)交給下一輪開頭的 _close_stale_viewer_windows 關。"""
+    try:
+        driver.switch_to.alert.dismiss()
+        print("      已關閉殘留的 alert")
+    except Exception:
+        pass
+    try:
+        if main_handle:
+            driver.switch_to.window(main_handle)
+        driver.switch_to.default_content()
+    except Exception as e:
+        print(f"      [WARN] 失敗後切回主分頁失敗:{type(e).__name__}: {e}")
+
+
+# 待結案清單:挑「公文文號」欄第一筆不在 skip 名單內的公文,點它的連結。
+# 回 {docNo} / {none: true, all: [...]}(全部都在 skip 內)/ {error}。
+_CLICK_FIRST_UNSKIPPED_JS = r"""
+var skip = arguments[0] || [];
+var pat = /^[A-Z][A-Z0-9]*\d{4,}$/;
+var ths = document.querySelectorAll('th');
+for (var i = 0; i < ths.length; i++) {
+    if ((ths[i].textContent || '').trim().indexOf('公文文號') === -1) continue;
+    var hr = ths[i].parentElement, idx = -1;
+    for (var j = 0; j < hr.children.length; j++) {
+        if (hr.children[j] === ths[i]) { idx = j; break; }
+    }
+    var table = ths[i].closest('table');
+    if (idx === -1 || !table) continue;
+    var rows = table.querySelectorAll('tbody tr'), all = [];
+    for (var k = 0; k < rows.length; k++) {
+        var cell = rows[k].children[idx];
+        if (!cell || cell.tagName !== 'TD') continue;
+        // 同 _click_first_document_in_pending:先找子元素中文字符合文號的(cell 可能
+        // 另含別的文字),找不到才看整格
+        var txt = null, target = cell, kids = cell.querySelectorAll('*');
+        for (var m = kids.length - 1; m >= 0; m--) {
+            var kt = (kids[m].textContent || kids[m].value || '').trim();
+            if (kids[m].offsetParent !== null && pat.test(kt)) {
+                txt = kt; target = kids[m]; break;
+            }
+        }
+        if (txt === null) {
+            var ct = (cell.textContent || '').trim();
+            if (!pat.test(ct)) continue;
+            txt = ct;
+        }
+        all.push(txt);
+        if (skip.indexOf(txt) !== -1) continue;
+        target.scrollIntoView({block: 'center'});
+        target.click();
+        return {docNo: txt};
+    }
+    return {none: true, all: all};
+}
+return {error: '找不到「公文文號」表頭'};
+"""
+
+_NO_UNSKIPPED_DOC = object()  # sentinel:清單上的公文全在 skip 名單內
+
+
+def _click_first_unskipped_doc(driver, skip_doc_nos, timeout=5):
+    """在待結案清單(driver 已在 dTreeContent frame)點第一筆不在 skip_doc_nos 的公文。
+    回文號字串;全部都在 skip 內回 _NO_UNSKIPPED_DOC;找不到表格回 None。"""
+    deadline = time.time() + timeout
+    last = None
+    while time.time() < deadline:
+        try:
+            last = driver.execute_script(_CLICK_FIRST_UNSKIPPED_JS, sorted(skip_doc_nos))
+        except Exception as e:
+            last = {"error": f"{type(e).__name__}: {e}"}
+        if last and last.get("docNo"):
+            print(f"      OK：點到待結案下一筆公文「{last['docNo']}」(略過已試過的)")
+            return last["docNo"]
+        # all 為空 = 資料列還沒載入(表頭先出現),繼續等;不可當成「全部試過」
+        if last and last.get("none") and last.get("all"):
+            print(f"      清單文號 {last.get('all')} 都是本次已試過的,沒有下一筆")
+            return _NO_UNSKIPPED_DOC
+        time.sleep(0.3)
+    reason = (last or {}).get("error") or f"{timeout}s 內清單沒有任何公文列"
+    print(f"      [ERROR] 挑下一筆待結案公文失敗:{reason}")
+    return None
+
+
+def _process_one_pending_closure_doc(driver, skip_doc_nos=frozenset(), state=None):
     """處理「待結案」清單第一筆公文(單筆)。driver 必須已導航到 edoc 公文首頁。
+
+    skip_doc_nos:本次執行已失敗/略過的文號,挑清單中第一筆不在其中的公文。
+    state(dict,可省略):回填 state["doc_no"] = 選到的文號;清單只剩 skip 內的
+    公文時回填 state["exhausted"] = True(並回 False)。
 
     流程：
         1. 確認 current_url 在 edoc.gov.taipei
@@ -1871,12 +2040,25 @@ def _process_one_pending_closure_doc(driver):
     # 待結案與承辦中共用同一張含「公文文號」欄的表格，重用 document_system 的
     # _click_first_document_in_pending（回傳公文文號字串）。記下文號供後續
     # 選擇「存查檔號」使用。
-    print(f"[document_closure] 待結案清單共 {count} 筆，點選最上方第一筆...")
-    doc_no = _click_first_document_in_pending(driver, label="待結案")
+    if skip_doc_nos:
+        # 本次執行已失敗/略過的公文仍留在清單上 → 挑第一筆沒試過的
+        print(f"[document_closure] 待結案清單共 {count} 筆，略過本次已試過的 "
+              f"{sorted(skip_doc_nos)}，點下一筆...")
+        doc_no = _click_first_unskipped_doc(driver, skip_doc_nos)
+        if doc_no is _NO_UNSKIPPED_DOC:
+            if state is not None:
+                state["exhausted"] = True
+            driver.switch_to.default_content()
+            return False
+    else:
+        print(f"[document_closure] 待結案清單共 {count} 筆，點選最上方第一筆...")
+        doc_no = _click_first_document_in_pending(driver, label="待結案")
     if not doc_no:
         print("[document_closure] 點待結案公文失敗，請手動處理。")
         driver.switch_to.default_content()
         return False
+    if state is not None:
+        state["doc_no"] = doc_no
 
     print("=" * 50)
     print(f"[document_closure] ★ 已選定待結案公文文號：{doc_no}")
@@ -1939,13 +2121,14 @@ def _process_one_pending_closure_doc(driver):
     # ── 待結案清單:勾選同公文號的列、點「存查」、驗證存查表單公文號 ─────
     print(f"[document_closure] 在待結案清單找「{doc_no}」的列、勾選...")
     if not _check_pending_closeout_row(driver, doc_no):
-        print("[document_closure] 勾選失敗,跳過存查表單流程(歸檔已成功)。")
-        return True
+        # 公文仍在待結案、沒存查 → 算結案失敗(下載/複製 meta 已完成,重跑可接續)
+        print("[document_closure] 勾選失敗,無法進存查表單(下載已完成)。")
+        return False
 
     print("[document_closure] 點「存查」按鈕...")
     if not _click_archive_button(driver):
-        print("[document_closure] 點「存查」失敗,跳過存查表單流程(歸檔已成功)。")
-        return True
+        print("[document_closure] 點「存查」失敗,無法進存查表單(下載已完成)。")
+        return False
 
     # 驗證表單真的載入了 — 用「確定存檔」(只在存查表單出現的按鈕)當 sentinel,
     # 不能只用 doc_no(清單頁本就含 doc_no,verify 會偽陽性,先前實測就是中這招)。
@@ -2006,6 +2189,8 @@ def _process_one_pending_closure_doc(driver):
     print(f"[WARN] 即將點「確定存檔」— 送出後公文 {doc_no} 會被歸檔到檔號 {archived_category}")
     print(f"[WARN] 此動作無法自動復原,如要中止請於 pinCode 視窗按「取消」")
     print("[document_closure] 點「確定存檔」按鈕...")
+    if state is not None:
+        state["after_confirm"] = True  # 之後失敗時,迴圈要先看 pinCode 視窗還在不在
     if not _click_confirm_save_button(driver):
         print("[ERROR] 點「確定存檔」失敗,保持視窗供手動處理。")
         return False
