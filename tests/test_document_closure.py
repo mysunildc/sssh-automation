@@ -563,3 +563,37 @@ def test_ensure_summary_reports_failure(tmp_path, monkeypatch):
     import summarize_doc
     monkeypatch.setattr(summarize_doc, "summarize_extracted", lambda p: False)
     assert dc._ensure_summary_in_closure_dir(str(d)) is False
+
+
+# ── 找不到承辦中總結時跳提示(2026-11-30 使用者要求:可能是自己手動處理過,要讓他知道) ──
+
+def test_popup_notice_spawns_detached_messagebox(monkeypatch):
+    """用獨立程序跳 MessageBox(不擋自動化);標題與訊息走 argv,不拼進程式碼字串。"""
+    calls = []
+
+    class FakePopen:
+        def __init__(self, args, **kw):
+            calls.append((args, kw))
+
+    monkeypatch.setattr(dc.subprocess, "Popen", FakePopen)
+    assert dc._popup_notice("標題", "第一行\n含\"引號'的訊息") is True
+    args, kw = calls[0]
+    assert args[-2:] == ["標題", "第一行\n含\"引號'的訊息"]
+    assert "MessageBoxW" in args[2]
+    assert kw.get("creationflags", 0) & 0x00000008  # DETACHED_PROCESS
+
+
+def test_popup_notice_never_raises(monkeypatch):
+    """跳不出視窗不可中斷存查流程。"""
+    def boom(*a, **k):
+        raise OSError("no gui")
+    monkeypatch.setattr(dc.subprocess, "Popen", boom)
+    assert dc._popup_notice("t", "m") is False
+
+
+def test_notice_missing_pending_summary_mentions_doc_no(monkeypatch):
+    got = []
+    monkeypatch.setattr(dc, "_popup_notice", lambda t, m: got.append((t, m)) or True)
+    dc._notify_missing_pending_summary("MWAA1156012263")
+    title, msg = got[0]
+    assert "MWAA1156012263" in msg and "自行處理" in msg

@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import stat
+import subprocess
 import sys
 import time
 from datetime import datetime
@@ -91,6 +92,43 @@ def _copy_meta_files_from_pending(closure_dir):
         except OSError as e:
             print(f"      x  複製 {src_path} 失敗:{type(e).__name__}: {e}")
     return count
+
+
+# 獨立程序跳 MessageBox:標題/訊息從 argv 讀,不拼進程式碼字串(免引號跳脫問題)。
+# 0x40 = MB_ICONINFORMATION、0x10000 = MB_SETFOREGROUND、0x40000 = MB_TOPMOST。
+_MSGBOX_CODE = ("import ctypes,sys;"
+                "ctypes.windll.user32.MessageBoxW(0,sys.argv[2],sys.argv[1],0x40|0x10000|0x40000)")
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+
+
+def _popup_notice(title, message):
+    """跳一個置頂的 Windows 提示視窗給使用者看。用獨立程序開,**不擋**自動化流程,
+    主程式結束後視窗仍在,等使用者按確定。失敗只印 WARN、回 False,絕不 raise。"""
+    exe = sys.executable
+    pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+    if os.path.isfile(pythonw):
+        exe = pythonw  # 不帶主控台視窗
+    try:
+        subprocess.Popen([exe, "-c", _MSGBOX_CODE, title, message],
+                         creationflags=_DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP,
+                         close_fds=True)
+        print(f"      OK:已跳提示視窗「{title}」")
+        return True
+    except Exception as e:
+        print(f"      [WARN] 跳提示視窗失敗:{type(e).__name__}: {e}")
+        return False
+
+
+def _notify_missing_pending_summary(doc_no):
+    """待結案公文在本機承辦中找不到總結(可能使用者自己處理過、或在別台電腦處理)
+    → 跳提示讓使用者知道(2026-11-30 使用者要求);流程照常補產總結、繼續存查。"""
+    _popup_notice(
+        "結案存查提示",
+        f"待結案公文 {doc_no} 在本機承辦中資料夾找不到總結檔。\n\n"
+        "可能是您自行處理過,或在別台電腦處理過承辦中。\n"
+        "程式會在結案目錄重新產生總結,並依總結的存查分類繼續存查。\n\n"
+        "如需核對,請看 run.log 的存查檔號。")
 
 
 def _ensure_summary_in_closure_dir(closure_dir):
@@ -1888,6 +1926,7 @@ def _process_one_pending_closure_doc(driver):
             _delete_pending_archive(extract_dir)
         else:
             print("[document_closure] 未複製到任何 meta 檔,保留承辦中目錄供檢查(不刪除)。")
+            _notify_missing_pending_summary(doc_no)
         # 沒走過承辦中流程的公文沒有總結 → 就地補產,否則後面讀不到存查分類
         _ensure_summary_in_closure_dir(extract_dir)
     else:
