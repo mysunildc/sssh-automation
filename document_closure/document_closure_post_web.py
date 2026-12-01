@@ -134,13 +134,122 @@ def _body_to_html(body):
 
 
 def _find_attachments(extract_dir):
-    """回 extract_dir 內所有檔名含 ATTCH 的檔案絕對路徑(公文附件 *ATTCH*),排序後回傳。"""
+    """回要上傳的附件絕對路徑:公文主檔 PDF(<主檔名>.pdf,有才放、排第一)+ 所有檔名含
+    ATTCH 的公文附件(排序)。2026-12-01 起主檔也一起上傳(使用者指定)。"""
+    from document_closure.document_closure import _find_main_doc_basename  # 避免循環 import
     try:
         names = os.listdir(extract_dir)
     except OSError:
         return []
-    return [os.path.abspath(os.path.join(extract_dir, n))
+    out = []
+    base = _find_main_doc_basename(extract_dir)
+    if base and f"{base}.pdf" in names:
+        out.append(os.path.abspath(os.path.join(extract_dir, f"{base}.pdf")))
+    out += [os.path.abspath(os.path.join(extract_dir, n))
             for n in sorted(names) if "attch" in n.lower()]
+    return out
+
+
+_ATTCH_NO_RE = re.compile(r'attch(\d*)', re.IGNORECASE)
+
+
+def _attach_display_name(path, title):
+    """附件「輸入檔案名稱」(前台連結文字):系統檔名會被校網無障礙檢查 2.4.4-A 擋下。
+
+    *ATTCH<n>* → 「附件<n>」;其他(公文主檔)→ 主旨前 16 字。皆保留原副檔名
+    (檢查器 2.4.4-F 要求連結標出檔案格式;使用者實測帶 .pdf 時無障礙「沒問題」)。
+    """
+    name = os.path.basename(path)
+    ext = os.path.splitext(name)[1]
+    m = _ATTCH_NO_RE.search(name)
+    if m:
+        return f"附件{m.group(1)}{ext}"
+    return f"{title[:16]}{ext}"
+
+
+def _rename_attachments(driver, title):
+    """把每列附件的「輸入檔案名稱」(attachName_<id>,與 attachUpload_<id> 同 id)改成
+    _attach_display_name 的結果。回 [(原檔名, 新名稱, 讀回值)]。"""
+    rows = driver.execute_script("""
+        return [...document.querySelectorAll('input[type=file][id^=attachUpload_]')]
+            .filter(f => f.files.length > 0)
+            .map(f => [f.files[0].name, 'attachName_' + f.id.slice('attachUpload_'.length)]);""")
+    out = []
+    for fname, name_id in rows:
+        want = _attach_display_name(fname, title)
+        # Vue v-model 聽 input 事件:用原生 setter 寫值再派 input/change
+        got = driver.execute_script("""
+            const e = document.getElementById(arguments[0]);
+            if (!e) return null;
+            const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+            setter.call(e, arguments[1]);
+            e.dispatchEvent(new Event('input', {bubbles: true}));
+            e.dispatchEvent(new Event('change', {bubbles: true}));
+            return e.value;""", name_id, want)
+        out.append((fname, want, got))
+    return out
+
+
+def _a11y_drawer_state(driver):
+    """讀校網「存檔前建議先修正」抽屜(nss a11y-dlp-ui)。沒開 → None;
+    開著 → {'sub': 摘要, 'must': 建議必改數, 'checking': 是否仍在檢查, 'items': [...]}。
+
+    個資審查項目一律 required:false(不標建議必改);無障礙必改項目才標 .nss-a11y-must。
+    多關並存時只畫目前頁籤的項目,所以先切到「無障礙」頁籤再數必改。"""
+    return driver.execute_script("""
+        const go = document.querySelector('button.nss-a11y-btn.go');
+        if (!go || !go.offsetParent) return null;
+        const tab = document.getElementById('nss-a11y-tab-a11y');
+        if (tab && !tab.classList.contains('on')) { tab.click(); return {switching: true}; }
+        const sub = (document.querySelector('.nss-a11y-sub') || {}).innerText || '';
+        const items = [...document.querySelectorAll('#nss-a11y-body .nss-a11y-msg')]
+            .map(e => (e.innerText || '').trim()).filter(Boolean).slice(0, 12);
+        return {sub: sub.trim(), go: (go.innerText || '').trim(),
+                must: document.querySelectorAll('.nss-a11y-must').length,
+                checking: /檢查中/.test(sub), items: items};""")
+
+
+def _wait_published(driver, timeout=90):
+    """按「發布」後:表單(標題框)消失 = 存檔成功。期間若跳出無障礙/個資審查抽屜:
+    - 無「建議必改」(個資審查、泛稱附件名等只是提醒)→ 按「仍要存檔」(使用者 2026-12-01 指定)
+    - 有「建議必改」→ 回 (False, 原因),不硬存
+    回 (True, None) 或 (False, 原因)。"""
+    from selenium.webdriver.common.by import By
+    from selenium.common.exceptions import WebDriverException
+    deadline = time.time() + timeout
+    clicks = 0
+    while time.time() < deadline:
+        try:
+            st = _a11y_drawer_state(driver)
+            form_open = bool(driver.find_elements(By.CSS_SELECTOR, '[id^="ct-title-"]'))
+        except WebDriverException:
+            # 存檔後頁面重載時 execute_script 可能丟例外;不當失敗,交給 deadline 判定
+            time.sleep(1)
+            continue
+        if st is not None:
+            if st.get("switching") or st["checking"]:
+                time.sleep(1)
+                continue
+            print(f"[post_web] 檢查抽屜:{st['sub']} 建議必改={st['must']}")
+            for it in st["items"]:
+                print(f"[post_web]   - {it}")
+            if st["must"]:
+                return False, f"無障礙檢查有 {st['must']} 個建議必改:{st['sub']}"
+            if clicks >= 3:
+                return False, "已按 3 次「仍要存檔」抽屜仍一直跳出"
+            try:
+                driver.execute_script(
+                    "const g = document.querySelector('button.nss-a11y-btn.go'); if (g) g.click();")
+            except WebDriverException:
+                pass  # 按下後頁面已跳轉:下一輪看表單是否消失
+            clicks += 1
+            print(f"[post_web] 無建議必改 → 按「{st['go']}」")
+            time.sleep(3)
+            continue
+        if not form_open:
+            return True, None
+        time.sleep(1)
+    return False, "發布後表單仍在(逾時),可能必填欄未填或被擋"
 
 
 def _posted_marker_path(extract_dir):
@@ -790,10 +899,35 @@ def _submit_announcement(driver, title, body, attachments=None,
                 By.CSS_SELECTOR,
                 'input[type=file].customfile, input[type=file][id^="attachUpload_"]')
             if file_inputs:
-                file_inputs[0].send_keys("\n".join(attachments))
+                # 一列一個檔:多檔一次塞進同一個 input 時表單模型只收第一個,其餘會掉
+                # (2026-12-01 實測)。填一列後表單會自動長出下一個空列,沒有就再點「新增檔案」。
+                for a in attachments:
+                    empty = None
+                    for attempt in range(3):  # 最後一輪只找不點,確認前一次點出的新列
+                        empty = driver.execute_script("""
+                            return [...document.querySelectorAll('input[type=file][id^=attachUpload_]')]
+                                .find(f => f.files.length === 0) || null;""")
+                        if empty or attempt == 2:
+                            break
+                        # 「新增檔案」在「附件」下拉選單裡,要先點開「附件」
+                        driver.execute_script("""
+                            for (const b of document.querySelectorAll('button,a')) {
+                                if ((b.innerText||'').trim() === '附件') { b.click(); return; }
+                            }""")
+                        time.sleep(0.8)
+                        driver.execute_script("""
+                            for (const b of document.querySelectorAll('button,a,li,div,span')) {
+                                if ((b.innerText||'').trim() === '新增檔案') { b.click(); return; }
+                            }""")
+                        time.sleep(1)
+                    if not empty:
+                        _stop_banner(f"找不到空的附件列可放 {os.path.basename(a)}")
+                        return False
+                    empty.send_keys(a)
+                    time.sleep(1.5)
                 print(f"[post_web] 已上傳附件 {len(attachments)} 個:"
                       f"{[os.path.basename(a) for a in attachments]}")
-                time.sleep(2)
+                time.sleep(1)
                 # 填一列後表單會自動長出「空的 required file 列」,會擋發布 → 移除空列。
                 removed = driver.execute_script("""
                     const empties = [...document.querySelectorAll('input[type=file][id^=attachUpload_]')]
@@ -812,6 +946,12 @@ def _submit_announcement(driver, title, body, attachments=None,
                     return n;""")
                 print(f"[post_web] 移除空附件列 {removed} 個")
                 time.sleep(1)
+                # 「輸入檔案名稱」預設帶系統檔名 → 校網無障礙檢查 2.4.4-A 建議必改、擋存檔
+                for fname, want, got in _rename_attachments(driver, title):
+                    print(f"[post_web] 附件名稱 {fname} → {got}")
+                    if got != want:
+                        _stop_banner(f"附件名稱寫入失敗:{fname} 想設「{want}」讀回「{got}」")
+                        return False
             else:
                 print("[post_web] [WARN] 找不到附件 file input,跳過附件上傳")
 
@@ -868,11 +1008,12 @@ def _submit_announcement(driver, title, body, attachments=None,
         if not published:
             _stop_banner("找不到「發布」按鈕")
             return False
-        time.sleep(3)
+        time.sleep(2)
 
-        # 驗證:表單(標題框)消失 = 送出成功;仍在 = 必填欄未過/被擋
-        if driver.find_elements(By.CSS_SELECTOR, '[id^="ct-title-"]'):
-            _stop_banner("發布後表單仍在,可能必填欄未填或被擋", "實機檢查表單必填欄(發布單位/發布者/日期)")
+        # 驗證:表單(標題框)消失 = 送出成功;途中跳無障礙/個資審查抽屜由 _wait_published 處理
+        ok, why = _wait_published(driver)
+        if not ok:
+            _stop_banner(why, "實機檢查表單必填欄(發布單位/發布者/日期)或抽屜的建議必改項目")
             return False
         print(f"[post_web] ✓ 已送出發布:{title}")
         return {"selected_cats": selected_cats, "board_name": board_name}

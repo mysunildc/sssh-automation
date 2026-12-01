@@ -360,9 +360,40 @@ def test_find_attachments_matches_attch_files(tmp_path):
     (d / "123_456_ATTCH2.pdf").write_text("x", encoding="utf-8")
     (d / "123_456內容.txt").write_text("x", encoding="utf-8")
     got = pw._find_attachments(str(d))
-    assert len(got) == 2
-    assert all("ATTCH" in _os.path.basename(g) for g in got)
+    # 2026-12-01 起公文主檔也一起上傳,排第一個;其後為 *ATTCH* 附件
+    assert [_os.path.basename(g) for g in got] == [
+        "123_456.pdf", "123_456_ATTCH1.pdf", "123_456_ATTCH2.pdf"]
     assert all(_os.path.isabs(g) for g in got)
+
+
+def test_find_attachments_without_main_pdf(tmp_path):
+    import os as _os
+    d = tmp_path / "doc"; d.mkdir()
+    (d / "123_456_ATTCH1.pdf").write_text("x", encoding="utf-8")
+    got = pw._find_attachments(str(d))
+    assert [_os.path.basename(g) for g in got] == ["123_456_ATTCH1.pdf"]
+
+
+# ── 附件「輸入檔案名稱」:校網無障礙檢查(2.4.4-A)擋系統檔名(2026-12-01 MWAA1156012344) ──
+
+TITLE_12344 = ("本協會訂於115年12月18日（星期五）舉辦線上課程-「資安鑑識課程-系列Ⅰ初級課程」，"
+               "敬邀貴單位相關人員報名參加，請查照。")
+
+
+def test_attach_display_name_main_doc_uses_title_first_16():
+    got = pw._attach_display_name(r"C:\x\29990978_1150110006.pdf", TITLE_12344)
+    assert got == TITLE_12344[:16] + ".pdf"
+    assert got == "本協會訂於115年12月18日（.pdf"
+
+
+def test_attach_display_name_attch_becomes_fujian_n():
+    assert pw._attach_display_name("29990978_1150110006_ATTCH1.pdf", TITLE_12344) == "附件1.pdf"
+    assert pw._attach_display_name("29990978_1150110006_ATTCH12.odt", TITLE_12344) == "附件12.odt"
+    assert pw._attach_display_name("a_attch3.PDF", TITLE_12344) == "附件3.PDF"
+
+
+def test_attach_display_name_short_title():
+    assert pw._attach_display_name("1_2.pdf", "短主旨") == "短主旨.pdf"
 
 
 # ── 發布單位:New SiteServer 自訂下拉(2026-09-23 MWAA1156009472 沒公告上校網的根因) ──
@@ -462,3 +493,53 @@ def test_subject_with_only_bold_markers_is_missing():
     """「主旨：**」剝掉粗體後沒有標題 → 視為缺主旨,回 None,不可用「*」當標題發公告。"""
     text = "##於官網公告\n主旨：**\n1. 內容一。\n"
     assert _parse_summary_text(text) is None
+
+
+# ── 發布後的無障礙/個資審查抽屜(_wait_published) ──
+
+class _FakeDrawerDriver:
+    """依序回傳抽屜狀態;'boom' 代表該輪 execute_script 丟 WebDriverException(頁面重載)。"""
+
+    def __init__(self, states, form_open_after_click=False):
+        self.states = list(states)
+        self.clicked = 0
+        self.form_open_after_click = form_open_after_click
+
+    def execute_script(self, js, *args):
+        from selenium.common.exceptions import WebDriverException
+        if "nss-a11y-btn.go').click" in js or "if (g) g.click()" in js:
+            self.clicked += 1
+            return None
+        st = self.states.pop(0) if self.states else None
+        if st == "boom":
+            raise WebDriverException("document unloaded")
+        return st
+
+    def find_elements(self, by, sel):
+        return ["form"] if (self.clicked == 0 or self.form_open_after_click) else []
+
+
+def _drawer(must=0, checking=False, sub="無障礙 沒問題　·　個資審查 2 個"):
+    return {"sub": sub, "go": "仍要存檔", "must": must, "checking": checking, "items": []}
+
+
+def test_wait_published_clicks_go_when_no_must(monkeypatch):
+    monkeypatch.setattr(pw.time, "sleep", lambda s: None)
+    d = _FakeDrawerDriver([{"switching": True}, _drawer(checking=True), _drawer(), "boom", None])
+    assert pw._wait_published(d, timeout=5) == (True, None)
+    assert d.clicked == 1
+
+
+def test_wait_published_stops_on_must(monkeypatch):
+    monkeypatch.setattr(pw.time, "sleep", lambda s: None)
+    d = _FakeDrawerDriver([_drawer(must=1, sub="無障礙 1 個")])
+    ok, why = pw._wait_published(d, timeout=5)
+    assert ok is False and "建議必改" in why
+    assert d.clicked == 0
+
+
+def test_wait_published_gives_up_after_three_clicks(monkeypatch):
+    monkeypatch.setattr(pw.time, "sleep", lambda s: None)
+    d = _FakeDrawerDriver([_drawer()] * 10, form_open_after_click=True)
+    ok, why = pw._wait_published(d, timeout=5)
+    assert ok is False and d.clicked == 3
