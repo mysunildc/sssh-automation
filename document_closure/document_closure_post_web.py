@@ -159,18 +159,19 @@ _ATTCH_NO_RE = re.compile(r'attch(\d*)', re.IGNORECASE)
 def _attach_display_name(path, title):
     """附件「輸入檔案名稱」(前台連結文字):系統檔名會被校網無障礙檢查 2.4.4-A 擋下。
 
-    *ATTCH<n>* → 「附件<n>」;其他(公文主檔)→ 主旨前 _MAIN_NAME_LEN(32)字。皆保留原副檔名
+    公文主檔 → 主旨前 _MAIN_NAME_LEN(32)字;*ATTCH<n>* → 「<主檔名稱>-附件<n>」
+    (使用者 2026-12-01:不要只留「附件1」)。皆保留原副檔名
     (檢查器 2.4.4-F 要求連結標出檔案格式;使用者實測帶 .pdf 時無障礙「沒問題」)。
     """
     name = os.path.basename(path)
     ext = os.path.splitext(name)[1]
-    m = _ATTCH_NO_RE.search(name)
-    if m:
-        return f"附件{m.group(1)}{ext}"
     head = title[:_MAIN_NAME_LEN]
     # 切在標點上(如「115年12月18日（」)→ 去掉結尾的標點與空白(使用者 2026-12-01 要求)
     while head and (head[-1].isspace() or unicodedata.category(head[-1]).startswith("P")):
         head = head[:-1]
+    m = _ATTCH_NO_RE.search(name)
+    if m:
+        return f"{head}-附件{m.group(1)}{ext}"
     return f"{head}{ext}"
 
 

@@ -396,10 +396,15 @@ def test_attach_display_name_strips_all_trailing_punctuation():
     assert pw._attach_display_name("1_2.pdf", a30 + " 、後") == a30 + ".pdf"
 
 
-def test_attach_display_name_attch_becomes_fujian_n():
-    assert pw._attach_display_name("29990978_1150110006_ATTCH1.pdf", TITLE_12344) == "附件1.pdf"
-    assert pw._attach_display_name("29990978_1150110006_ATTCH12.odt", TITLE_12344) == "附件12.odt"
-    assert pw._attach_display_name("a_attch3.PDF", TITLE_12344) == "附件3.PDF"
+def test_attach_display_name_attch_becomes_main_name_dash_fujian_n():
+    # 使用者 2026-12-01:附件 = 主檔名稱 + "-" + 附件n(不要只留「附件1」)
+    stem = "本協會訂於115年12月18日（星期五）舉辦線上課程-「資安鑑識"
+    assert pw._attach_display_name("29990978_1150110006_ATTCH1.pdf", TITLE_12344) == stem + "-附件1.pdf"
+    assert pw._attach_display_name("29990978_1150110006_ATTCH12.odt", TITLE_12344) == stem + "-附件12.odt"
+    assert pw._attach_display_name("a_attch3.PDF", "短主旨，請查照") == "短主旨，請查照-附件3.PDF"
+    # 主旨前 32 字停在標點 → 一樣先去掉再接「-附件n」
+    a30 = "一二三四五六七八九十" * 3
+    assert pw._attach_display_name("x_ATTCH2.pdf", a30 + "」，後面") == a30 + "-附件2.pdf"
 
 
 def test_attach_display_name_short_title():
