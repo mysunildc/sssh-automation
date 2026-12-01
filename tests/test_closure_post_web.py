@@ -380,17 +380,20 @@ TITLE_12344 = ("本協會訂於115年12月18日（星期五）舉辦線上課程
                "敬邀貴單位相關人員報名參加，請查照。")
 
 
-def test_attach_display_name_main_doc_uses_title_first_16():
+def test_attach_display_name_main_doc_uses_title_first_32():
     got = pw._attach_display_name(r"C:\x\29990978_1150110006.pdf", TITLE_12344)
-    # 前 16 字停在「（」→ 去掉結尾標點(使用者 2026-12-01 要求)
-    assert got == "本協會訂於115年12月18日.pdf"
+    # 使用者 2026-12-01 把 16 字改成 32 字
+    assert got == "本協會訂於115年12月18日（星期五）舉辦線上課程-「資安鑑識.pdf"
 
 
 def test_attach_display_name_strips_all_trailing_punctuation():
-    # 沒停在標點 → 原樣
-    assert pw._attach_display_name("1_2.pdf", "函轉教育部「資安週」，請查照辦理事項如說明") == "函轉教育部「資安週」，請查照辦理.pdf"
-    assert pw._attach_display_name("1_2.pdf", "一二三四五六七八九十一二三四」，後面") == "一二三四五六七八九十一二三四.pdf"
-    assert pw._attach_display_name("1_2.pdf", "一二三四五六七八九十一二三四 、後") == "一二三四五六七八九十一二三四.pdf"
+    a30 = "一二三四五六七八九十" * 3                      # 30 字
+    # 沒停在標點 → 原樣取 32 字
+    assert pw._attach_display_name("1_2.pdf", a30 + "甲乙丙") == a30 + "甲乙.pdf"
+    # 第 32 字是標點 → 去掉(連續標點/空白一路去掉,使用者 2026-12-01 要求)
+    assert pw._attach_display_name("1_2.pdf", a30 + "甲（星期五）") == a30 + "甲.pdf"
+    assert pw._attach_display_name("1_2.pdf", a30 + "」，後面") == a30 + ".pdf"
+    assert pw._attach_display_name("1_2.pdf", a30 + " 、後") == a30 + ".pdf"
 
 
 def test_attach_display_name_attch_becomes_fujian_n():
