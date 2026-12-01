@@ -382,8 +382,15 @@ TITLE_12344 = ("本協會訂於115年12月18日（星期五）舉辦線上課程
 
 def test_attach_display_name_main_doc_uses_title_first_16():
     got = pw._attach_display_name(r"C:\x\29990978_1150110006.pdf", TITLE_12344)
-    assert got == TITLE_12344[:16] + ".pdf"
-    assert got == "本協會訂於115年12月18日（.pdf"
+    # 前 16 字停在「（」→ 去掉結尾標點(使用者 2026-12-01 要求)
+    assert got == "本協會訂於115年12月18日.pdf"
+
+
+def test_attach_display_name_strips_all_trailing_punctuation():
+    # 沒停在標點 → 原樣
+    assert pw._attach_display_name("1_2.pdf", "函轉教育部「資安週」，請查照辦理事項如說明") == "函轉教育部「資安週」，請查照辦理.pdf"
+    assert pw._attach_display_name("1_2.pdf", "一二三四五六七八九十一二三四」，後面") == "一二三四五六七八九十一二三四.pdf"
+    assert pw._attach_display_name("1_2.pdf", "一二三四五六七八九十一二三四 、後") == "一二三四五六七八九十一二三四.pdf"
 
 
 def test_attach_display_name_attch_becomes_fujian_n():

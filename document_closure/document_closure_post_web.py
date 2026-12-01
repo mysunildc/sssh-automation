@@ -18,6 +18,7 @@ import html
 import os
 import re
 import time
+import unicodedata
 from datetime import datetime
 
 # 校網首頁(判登入/登出狀態)與發佈板。
@@ -164,7 +165,11 @@ def _attach_display_name(path, title):
     m = _ATTCH_NO_RE.search(name)
     if m:
         return f"附件{m.group(1)}{ext}"
-    return f"{title[:16]}{ext}"
+    head = title[:16]
+    # 切在標點上(如「115年12月18日（」)→ 去掉結尾的標點與空白(使用者 2026-12-01 要求)
+    while head and (head[-1].isspace() or unicodedata.category(head[-1]).startswith("P")):
+        head = head[:-1]
+    return f"{head}{ext}"
 
 
 def _rename_attachments(driver, title):
