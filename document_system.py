@@ -729,7 +729,8 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
     本函式定位該 link 並點。
 
     策略（每個 candidate 命中後都做 text verify：>=8 字、A-Z/0-9 混合）：
-    1. 主：<a> 元素的 textContent 符合 `^[A-Z][A-Z0-9]*\\d{4,}$`
+    1. 主：<a> 元素的 textContent 符合 `^[A-Z][A-Z0-9]*\\d{4,}$`（前面可帶至多 3 個
+       符號，如 edoc 顯示的「?MWAA1156012650」；回傳的是去掉符號的文號）
     2. Fallback 1：任何可見元素（a/span/td/div/input/button）的 textContent 或
        value 符合 pattern。實測命中 — MWAA1156004874 不是 <a>，而是其他 tag
        做 link 樣式偽裝。
@@ -745,6 +746,7 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
     deadline = time.time() + timeout
     target = None
     strategy = None
+    doc_no = ""
 
     def _looks_like_doc_no(text):
         # 公文號特徵：>=8 字、全 A-Z/0-9、字母+數字混合
@@ -758,15 +760,18 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
     # 每輪一次 query 跑完三個、命中即返 {el, strategy}。原本三策略各自獨立 while/if
     # 結構會在主策略永遠失敗(這個系統 MWAA 不是 <a>)時白等整個 timeout 才跳
     # fallback。合一後每輪 0.3s 都試三個,幾乎立即命中。
+    # 文號前可能帶 edoc 加的符號(2026-12-11 實機:「?MWAA1156012650」),允許至多 3 個
+    # 非英數非中文的前綴,capture group 取乾淨文號回傳(後續要拿它比對 URL doSno)。
     js_combined = """
-        var pat = /^[A-Z][A-Z0-9]*\\d{4,}$/;
+        var pat = /^[^A-Za-z0-9\\u4e00-\\u9fff]{0,3}([A-Z][A-Z0-9]*\\d{4,})$/;
+        function docNo(t) { var m = pat.exec(t); return m ? m[1] : null; }
         // S1: <a> text pattern
         var anchors = document.querySelectorAll('a');
         for (var i = 0; i < anchors.length; i++) {
             var a = anchors[i];
             var text = (a.textContent || '').trim();
             if (text.length >= 8 && pat.test(text) && a.offsetParent !== null) {
-                return {el: a, strategy: 'text pattern (a)'};
+                return {el: a, strategy: 'text pattern (a)', docNo: docNo(text)};
             }
         }
         // S2: any visible element with text pattern (leaf only)
@@ -783,7 +788,7 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
                 if (ct === text) { hasSameTextChild = true; break; }
             }
             if (hasSameTextChild) continue;
-            return {el: el, strategy: 'text pattern (any element)'};
+            return {el: el, strategy: 'text pattern (any element)', docNo: docNo(text)};
         }
         // S3: column-index by "公文文號" th
         var ths = document.querySelectorAll('th');
@@ -809,10 +814,10 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
                     var ck = kids2[m];
                     if (ck.offsetParent === null) continue;
                     var ckt = (ck.textContent || ck.value || '').trim();
-                    if (pat.test(ckt)) return {el: ck, strategy: 'column-index'};
+                    if (pat.test(ckt)) return {el: ck, strategy: 'column-index', docNo: docNo(ckt)};
                 }
                 var ct2 = (cell.textContent || '').trim();
-                if (pat.test(ct2)) return {el: cell, strategy: 'column-index'};
+                if (pat.test(ct2)) return {el: cell, strategy: 'column-index', docNo: docNo(ct2)};
             }
         }
         return null;
@@ -824,6 +829,7 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
             if result:
                 target = result['el']
                 strategy = result['strategy']
+                doc_no = result.get('docNo') or ''
                 break
         except Exception as e:
             print(f"      x  JS find 例外:{type(e).__name__}: {e}")
@@ -835,14 +841,15 @@ def _click_first_document_in_pending(driver, timeout=5, label="承辦中"):
             txt = driver.execute_script(
                 "return (arguments[0].textContent || arguments[0].value || '').trim();",
                 target) or ""
-            if not _looks_like_doc_no(txt):
+            if not _looks_like_doc_no(doc_no):
                 print(f"      x  {strategy} 找到的 text「{txt}」不像公文號，拒絕點。")
                 target = None
             else:
                 driver.execute_script(
                     "arguments[0].scrollIntoView({block:'center'}); arguments[0].click();", target)
-                print(f"      OK：點到{label}最上方公文「{txt}」（{strategy}）")
-                return txt
+                shown = f"（畫面顯示「{txt}」）" if txt != doc_no else ""
+                print(f"      OK：點到{label}最上方公文「{doc_no}」{shown}（{strategy}）")
+                return doc_no
         except Exception as e:
             print(f"      x  click 公文號失敗：{type(e).__name__}: {e}")
             target = None

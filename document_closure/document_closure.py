@@ -1899,7 +1899,9 @@ def _recover_to_main_window(driver, main_handle):
 # 回 {docNo} / {none: true, all: [...]}(全部都在 skip 內)/ {error}。
 _CLICK_FIRST_UNSKIPPED_JS = r"""
 var skip = arguments[0] || [];
-var pat = /^[A-Z][A-Z0-9]*\d{4,}$/;
+// 文號前可能帶 edoc 加的符號(2026-12-11 實機「?MWAA1156012650」),至多 3 個非英數
+// 非中文前綴;txt 一律取 capture group 的乾淨文號(skip 名單與 doSno 比對都用它)。
+var pat = /^[^A-Za-z0-9一-鿿]{0,3}([A-Z][A-Z0-9]*\d{4,})$/;
 var ths = document.querySelectorAll('th');
 for (var i = 0; i < ths.length; i++) {
     if ((ths[i].textContent || '').trim().indexOf('公文文號') === -1) continue;
@@ -1919,13 +1921,13 @@ for (var i = 0; i < ths.length; i++) {
         for (var m = kids.length - 1; m >= 0; m--) {
             var kt = (kids[m].textContent || kids[m].value || '').trim();
             if (kids[m].offsetParent !== null && pat.test(kt)) {
-                txt = kt; target = kids[m]; break;
+                txt = pat.exec(kt)[1]; target = kids[m]; break;
             }
         }
         if (txt === null) {
             var ct = (cell.textContent || '').trim();
             if (!pat.test(ct)) continue;
-            txt = ct;
+            txt = pat.exec(ct)[1];
         }
         all.push(txt);
         if (skip.indexOf(txt) !== -1) continue;
