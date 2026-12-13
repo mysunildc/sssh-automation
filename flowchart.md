@@ -1,6 +1,6 @@
 # sssh-automation 流程圖
 
-臺北市公文系統自動化 — 依 [README.md](README.md) 整理的 Mermaid 流程圖。
+臺北市公文系統自動化 — 依 [README.md](README.md) 與 [docs/程式說明.md](docs/程式說明.md) 整理的 Mermaid 流程圖。
 
 <!-- 本檔由 README.md 內容生成；改流程請同步更新 README 與此檔 -->
 
