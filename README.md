@@ -24,11 +24,13 @@
 
 > 全程盡量無人值守；只有 **螢幕解鎖** 這類實體動作需要你本人(待驗證，列為下個改進點)。
 > 下載專案後只要做兩件事就能用：**裝相依套件**(這讓你的AI先幫你看完專案幫你做就好) + **建立 `env.env` 帳密檔**（見下方「環境需求」）。
-> 由於做公文總結需要 LLM，使用順序可在 `env.env` 的 `summarize_llm_order` 設定，預設依序:
+> 由於做公文總結需要 LLM，使用順序可在 `env.env` 的 `summarize_llm_order` 設定；沒設定時用程式預設順序（`summarize_doc.py` 的 `DEFAULT_LLM_ORDER`）:
 > 1. **Antigravity `agy` CLI**(Google 帳號 OAuth、免費 — 取代已被 Google 於 2026-06-18 停用免費 OAuth 的舊 gemini CLI)
-> 2. **Google AI Studio(Gemini)API key**(免費層，key 放 `~/.claude/shared-credentials.md` 或環境變數 `GEMINI_API_KEY`)
+> 2. **Google AI Studio(Gemini)API key**(免費層，key 依序取 `env.env` 的 `google_ai_studio_api_key`、環境變數 `GEMINI_API_KEY`、`~/.claude/shared-credentials.md`)
 > 3. **本機 claude.ai 訂閱**(`claude -p`)
-> 4. **Anthropic API key**
+> 4. **Anthropic API key**(`env.env` 的 `anthropic_api_key` 或環境變數 `ANTHROPIC_API_KEY`)
+>
+> 注意：`env_example.env` 範本填的順序是 `claude` 第一，照範本複製成 `env.env` 就以範本順序為準。
 
 - **「陳會」送出不可復原**：程式點「陳會」會把公文真的送給下一關；測試程式修正時不要讓完整 `main.py` 跑進會送出的後段。結案存查可復原。
 - `env.env`（PIN、校網帳密）已在 `.gitignore`，不進 git；本 repo 是公開的。
@@ -37,7 +39,7 @@
 
 - Windows 10(**必須在螢幕未鎖定、且桌面 Active 的狀態執行** — 鎖屏會阻擋 HiCOS 讀卡;RDP 斷線後 SendInput 全被拒,`main.py` 起手會自動偵測並 STOP)
 - 讀卡機接在**主機**上,而你**透過遠端桌面(RDP)操作**時,請先讀下方「遠端桌面(RDP)與讀卡機」一節
-- Python 3.14+（以 Windows `py` 啟動器執行；本機裝在 `C:\Python314\`）
+- Python 3.12+（結案存查用到 3.12 才有的 `shutil.rmtree(onexc=...)`；建議與原作者一樣用 3.14，以 Windows `py` 啟動器執行）
 - Google Chrome
 - HiCOS 自然人憑證跨平台元件 + 讀卡機 + 卡片
 - 公文系統 KdApp 本地元件(已隨 edoc 安裝;監聽 `http://127.0.0.1:16888`)
@@ -54,14 +56,19 @@
 ### 安裝相依套件
 
 ```powershell
-py -m pip install pillow pyautogui selenium pywin32 pyyaml pywinpty
+py -m pip install pillow pyautogui selenium pywin32 pyyaml pywinpty pypdf psutil
+py -m pip install pytest      # 跑單元測試用
 ```
 
-- `pillow` / `pyautogui`:備援像素版登入 (FEATURES[1]) 用
+- `pyautogui`:主流程登入時把 Chrome 拉到前景、讀像素判斷並點「允許」對話框(`taipeion_login_selenium.py`);備援像素版登入 (FEATURES[1]) 也用
+- `pillow`:備援像素版登入截圖(`browser_utils.py` 的 `ImageGrab`)
 - `selenium`:主力 DOM 版登入 + 公文系統流程
-- `pywin32`:公文閱覽器下載 zip 時,接管 KdApp 的「匯出公文資料」對話框 (Java Swing JFileChooser)
-- `pyyaml`:doc_classifier 讀 actions.yaml 動作清單
+- `pypdf`:公文總結時抽主檔 PDF 的文字(沒裝就產不出總結)
+- `pyyaml`:`fill_in_draft.py` 讀 `fill_in_draft.yaml` 擬辦模板與預設值
+- `pywin32`:下載解壓後最小化/關閉開在下載目錄的檔案總管視窗(選用,沒裝只印 WARN)。「匯出公文資料」對話框是用 Python 內建的 `ctypes` 呼叫 Win32 `SendInput` 處理,不靠 pywin32
+- `psutil`:刪目錄被鎖時,找出把工作目錄卡在那裡的程序(選用)
 - `pywinpty`:公文總結 antigravity backend 用 — 把 `agy` CLI 包進 ConPTY(agy 在 non-TTY 下會把回應從 stdout 丟掉,需偽終端機取回)
+- 選用:`anthropic`(anthropic backend 才需要);`claude`、`agy` 是外部 CLI,用到對應 backend 才要裝
 
 Selenium Manager 會自動下載匹配的 ChromeDriver,不需手動安裝。
 
@@ -83,7 +90,9 @@ sssh_publish_unit=網管中心
 - `sssh_publisher`:上網公告表單「發布者」欄要填的名稱(校網該欄必填、自動化開表單時為空)
 - `sssh_publish_unit`:上網公告表單「發布單位」下拉要選的單位(擇一,須與站上該下拉**實際**選項文字一致)。可選項由校網後台的帳號群組決定、會變動(2026-09-23 實測 robot 帳號只剩「圖書館」「網管中心」);填錯時程式不會發佈,會在 run.log 印出「站上可選=[...]」,照那份清單改即可。
 
-> env.env 已在 .gitignore,**絕對不會推上 GitHub**。下載專案後**必須自己手動建立這個檔**並填入上述值。
+- 公文總結的 LLM 設定(`summarize_llm_order`、各 backend 的模型與 key)見 `env_example.env` 的說明;用 `claude` backend 時建議釘住 `summarize_claude_model`,否則會跟著 Claude Code 全域預設模型換。
+
+> env.env 已在 .gitignore,**絕對不會推上 GitHub**。下載專案後**必須自己手動建立這個檔**(可把 `env_example.env` 複製改名後再改值)並填入上述值。
 
 ## 執行方式
 
@@ -93,15 +102,16 @@ py main.py 2        # 跑 FEATURES[1](pyautogui 像素版備援,只到登入)
 py main.py 3        # 跑 FEATURES[2](Selenium + 點公文 + 結案存查)
 ```
 
-執行前會 `taskkill /F /IM chrome.exe` 清掉所有 Chrome(含使用者個人 Chrome),跑完即退出回 shell。
+執行前會用 `scripts\close-profile2-chrome.ps1` 關掉自動化用的 Chrome(命令列帶 `Chrome-Selenium`、`--remote-debugging-port`、`--test-type=webdriver` 或 `Profile 2` 的 chrome.exe)與所有 `chromedriver.exe`;一般個人 Chrome 不會被關,但用「Profile 2」開的會一起被關。接著做起手式檢查(輸入法切英文 → 桌面狀態 → 簽章元件),跑完即退出回 shell。
 
 ### 階段測試入口
 
-各階段也可獨立跑,在 Chrome 已就位的狀態下從中段開始(`session 過期會提示去跑 main.py 重登`):
+各階段也可獨立跑。這些入口**不會接手既有 Chrome**:會先關掉自動化用 Chrome、重開一個直接到 edoc 首頁,沿用 profile 裡的登入狀態(`session 過期會提示去跑 main.py 重登`);不做 edoc 二次 PIN 登入與起手式檢查,細節見 [ONBOARDING.md](ONBOARDING.md) §5。
 
 ```powershell
-py document_system.py        # 從 edoc 公文系統入口往下跑
-py pending_doc_handler.py    # 同 document_system 路徑,只是訊號燈擺在閱覽器分頁
+py document_system.py                       # 從 edoc 公文系統入口往下跑(會跑進擬辦/陳會)
+py pending_doc_handler.py                   # 同 document_system 路徑,只是訊號燈擺在閱覽器分頁(會跑進擬辦/陳會)
+py document_closure\document_closure.py     # 只跑結案存查
 ```
 
 ## 手動發佈校網公告（不走公文流程）
@@ -127,14 +137,14 @@ python scripts\post_announcement.py --title "標題" --body "第一段
 | Chrome 跳「要儲存密碼嗎」對話框 | 按「不用了,謝謝」一次,Chrome 會永久記住 |
 | 鎖屏下執行失敗 | **正常** — Windows 鎖屏會阻擋 HiCOS 讀卡,必須未鎖定 |
 | PIN 一直填不進去 | 確認 env.env 存在且含 `pin=六位數字` |
-| 公文下載對話框沒被自動填路徑 | 確認 pywin32 已裝;若手動操作正常但程式失敗,先確認沒切到列印預覽分頁(會搶焦點) |
-| 解壓後內容中文檔名亂碼 | Python < 3.11 不支援 `metadata_encoding`,升級 Python 到 3.11+ |
+| 公文下載對話框沒被自動填路徑 | 路徑是用 `SendInput` 模擬鍵盤打進去的:看 run.log 有沒有 `SendInput 被拒(ERROR_ACCESS_DENIED)`(RDP 斷線或鎖屏);那段執行中不要動鍵盤滑鼠;若手動操作正常但程式失敗,先確認沒切到列印預覽分頁(會搶焦點) |
+| 解壓後內容中文檔名亂碼 | Python < 3.11 不支援 `metadata_encoding`;本程式整體需要 Python 3.12+,升級即可 |
 | zip 內頂層出現新的殼層資料夾名 | 把新名稱加進 `pending_doc_handler.py` 的 `_FLATTEN_CANDIDATE_NAMES` |
 | 結案存查 pinCode 填不進去 | 不會中止 — 自己手動把 PIN 填完按確定,verify 階段給 30s 仍會自動寫標記檔 |
 | 結案存查迴圈跑不停 | `process_document_closure` 有 `max_iterations=30` 保險;正常情況 待結案=0 就會結束 |
 | 找不到 `*總結*.md` 可讀檔號 | 確認承辦中那輪 `summarize_doc` 有跑成功(`document_download/<doc_no>/` 內要有總結檔) |
 | 4-2 沒填辦理文字 / 沒按鈕 | 跑 `fill_in_draft._dump_candidates` 重新鎖定選擇器;確認公文閱覽器分頁已載入辦理區 |
-| 4-2 填了字但動作不對 | 檢查 `fill_in_draft.yaml` 標記與優先序;確認 `summarize_doc` 已產出總結檔(無 API key 會無標記走 default) |
+| 4-2 填了字但動作不對 | 動作直接取自總結檔第 3 行 `### <承辦方式>`(由 `summarize_doc.md` 對應表決定),檢查總結檔內容;沒有總結檔或缺欄時走 `fill_in_draft.yaml` 的 `default`(遵照辦理、動作 none)。`fill_in_draft.yaml` 的舊 rules 查表已棄用 |
 
 ## 目前狀態
 

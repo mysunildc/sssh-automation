@@ -10,7 +10,7 @@
 
 ```mermaid
 flowchart TD
-    Start(["py main.py [n]"]) --> Kill["taskkill /F /IM chrome.exe<br/>清掉所有 Chrome"]
+    Start(["py main.py [n]"]) --> Kill["close-profile2-chrome.ps1<br/>關掉自動化用 Chrome"]
     Kill --> Select{"選擇 FEATURES[n]"}
 
     Select -->|"預設 / 0"| F0["FEATURES[0]<br/>登入 + 點公文 + 公文系統處理"]
@@ -86,7 +86,7 @@ flowchart TD
     L2 --> SOut
     L3 --> SOut
     L4 --> SOut
-    SOut["產出『公文主檔名內容.txt』總結<br/>含存查分類 / 承辦文字 / 動作"] --> F["fill_in_draft.py（4-2）"]
+    SOut["產出『主檔名內容.txt』與『主檔名總結.模型.md』<br/>總結含存查分類 / 承辦文字 / 動作"] --> F["fill_in_draft.py（4-2）"]
 
     F --> F1["讀總結標記"]
     F1 --> F2["套 fill_in_draft.yaml 模板填辦理文字"]

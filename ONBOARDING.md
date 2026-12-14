@@ -3,7 +3,7 @@
 > **讀者**：在新主機上協助同事部署、執行、維護本系統的 Claude Code。
 > **來源**：原作者主機上的實機紀錄（2026-05 ～ 2026-10，223 個 commit、多次實機事故）。
 > **公開 repo**：<https://github.com/mysunildc/sssh-automation>（`git log` 的 commit 訊息是繁中、寫得很細，查某個坑的來龍去脈時直接搜 commit 訊息）。
-> 本檔重點在「README 沒寫、但換一台機器一定會撞到」的事。程式架構與基本跑法以 `README.md` 為準；本檔與 README 衝突時，以本檔與實際程式碼為準（README 有少數過時段落，見 §10）。
+> 本檔重點在「README 沒寫、但換一台機器一定會撞到」的事。程式架構與基本跑法以 `README.md` 為準；本檔與 README 衝突時，以本檔與實際程式碼為準（文件與程式的已知落差見 §10）。
 
 ---
 
@@ -61,7 +61,7 @@
 | 2 | **簽章元件路徑寫死** | `servisign_utils.py` 的 `SERVISIGN_DIR`、`scripts/servisign_session0*.ps1` 的 `$exe`/`$dir` | `C:\Program Files (x86)\TCG\TCGServiSign` | 用 `Test-Path` 確認同事主機的安裝路徑，不同就三處一起改。 |
 | 3 | **`env.env` 不存在** | repo 根目錄 | — | 從 `env_example.env` 複製改名為 `env.env`，填 `pin`、`sssh_account`、`sssh_password`、`sssh_publisher`、`sssh_publish_unit`、LLM 設定。 |
 | 4 | **Python 版本** | — | 3.14.4 | **至少 3.12**（結案存查刪目錄用了 `shutil.rmtree(onexc=...)`，3.11 會丟 TypeError），建議跟原作者一樣用 3.14。統一用 `py` 啟動器。 |
-| 5 | **相依套件** | — | 見 §4 | README 的安裝指令**漏了 `pypdf`、`psutil`**（總結讀 PDF 需要 `pypdf`；`psutil` 選用，用來找鎖住目錄的程序）。 |
+| 5 | **相依套件** | — | 見 §4 | 照 §4 安裝（README 的安裝指令已同步）。總結讀 PDF 需要 `pypdf`，沒裝就沒有總結；`psutil` 選用，用來找鎖住目錄的程序。 |
 | 6 | **LLM 後端** | `env.env` 的 `summarize_llm_order` 等 | `claude,antigravity,aistudio,anthropic`，`summarize_claude_model=opus` | 依同事有的帳號調整順序。沒有任何可用後端時，下載仍會成功，但沒有總結 → 擬辦走 default、存查讀不到檔號。見 §7.5。 |
 
 ### 3.2 業務規則：依同事的職務改
@@ -304,10 +304,7 @@ Action 直接寫 `cmd.exe /c "..."` 帶引號會失敗（Result=1），要包成
 
 ## 10. 文件與現況的落差（已知）
 
-- README「執行方式」寫「執行前會 `taskkill /F /IM chrome.exe` 清掉所有 Chrome（含使用者個人 Chrome）」**已過時**：現行程式只關自動化用的 Chrome（`_close_selenium_chrome_only`），但含 `Profile 2` 的例外（見 §7.1 第 2 點）。
-- README「階段測試入口」寫「在 Chrome 已就位的狀態下從中段開始」，實際上這些入口會重開 Chrome（見 §5 末段）。
-- README 的安裝指令漏了 `pypdf`、`psutil`。
-- README 開頭寫的 LLM 順序（antigravity 第一）是程式內建預設 `DEFAULT_LLM_ORDER`；`env_example.env` 的範本值是 claude 第一。`env.env` 有設 `summarize_llm_order` 就以它為準。
+- 2026-12-14 已改正 README 的過時處（關 Chrome 的方式、階段測試入口會重開 Chrome、安裝指令補 `pypdf`/`psutil`、LLM 預設順序與 `env_example.env` 範本的差異、Python 最低版本、`pywin32`/`fill_in_draft.yaml` 的用途），本節不再列。
 - `docs/superpowers/specs/2026-05-27-fill-in-draft-design.md` 與 `fill_in_draft.py` 開頭的模組說明仍是舊的「yaml rules 查表」架構；現行是直接讀總結檔的 `##`/`###`。
 - `doc_classifier/` 目前不使用（以 `summarize_doc` 取代）。
 
